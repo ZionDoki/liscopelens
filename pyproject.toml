@@ -1,23 +1,29 @@
 [tool.poetry]
-name = "lict"
-version = "0.1.0"
+name = "liscopelens"
+version = "0.2.0"
 description = "A tool to analyze the compatibility of licenses in a project."
 authors = ["Bird <bird@lzu.edu.cn>", "ZI0N <liuza20@lzu.edu.cn>", "Zihao Zhang <zhzihao2023@lzu.edu.cn>"]
 readme = "README.md"
 include = [ 
-    { path = "lict/resources/*.toml", format = ["sdist", "wheel"] },
-    { path = "lict/resources/*.gml", format = ["sdist", "wheel"] },
+    { path = "liscopelens/resources/*.toml", format = ["sdist", "wheel"] },
+    { path = "liscopelens/resources/*.gml", format = ["sdist", "wheel"] },
 ]
 
 [tool.poetry.dependencies]
 python = "^3.11"
 networkx = "^3.2.1"
 toml = "^0.10.2"
-rich = "^13.7.1"
-textual = "^0.73.0"
+rich = "^14.0.0"
+textual = "^3.0.1"
+platformdirs = "^4.0.0"
+requests = "^2.31.0"
+json5 = "^0.12.0"
+pydantic = "^2.11.7"
+tree-sitter = "^0.25.1"
+tree-sitter-cpp = "^0.23.4"
 
 [tool.poetry.scripts]
-lict = "lict.app:cli"
+liscopelens = "liscopelens.app:cli"
 
 [build-system]
 requires = ["poetry-core"]
