@@ -1,6 +1,0 @@
-human_review = true
-
-[special.relicense]
-protect_scope = ["GENERATED"]
-escape_scope = []
-target = ["public-domain"]
