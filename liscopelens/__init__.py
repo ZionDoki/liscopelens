@@ -17,3 +17,29 @@
 #
 
 from liscopelens.utils import SPDXParser
+from liscopelens.api import (
+    BaseCompatiblityParser,
+    BaseExceptionParser,
+    BasePropagateParser,
+    LicenseMap,
+    ParserInitArgs,
+    ScancodeExecutionError,
+    ScancodeParser,
+    check_compatibility,
+    detect_license,
+    detect_license_chunked,
+)
+
+__all__ = [
+    "SPDXParser",
+    "BaseCompatiblityParser",
+    "BaseExceptionParser",
+    "BasePropagateParser",
+    "ParserInitArgs",
+    "ScancodeParser",
+    "check_compatibility",
+    "LicenseMap",
+    "detect_license",
+    "detect_license_chunked",
+    "ScancodeExecutionError",
+]

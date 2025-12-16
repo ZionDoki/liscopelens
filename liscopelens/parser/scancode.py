@@ -41,15 +41,17 @@ class ScancodeParser(BaseParser):
             "type": str,
             "help": "The path of the scancode's output in json format file",
             "group": "scancode",
+            "parser_only": True,
         },
         "--scancode-dir": {
             "type": str,
             "help": "The path of the directory that contain json files",
             "group": "scancode",
+            "parser_only": True,
         },
-        "--shadow-license": {
+        "--file-shadow": {
             "type": str,
-            "help": "The file path which storage (node-license) pair. Shadow licenses to certain nodes in advance",
+            "help": "The file path which storage (node-license) pair.",
             "default": None,
         },
         "--rm-ref-lang": {
@@ -59,13 +61,73 @@ class ScancodeParser(BaseParser):
         },
     }
 
+    def __call__(
+        self, license_map: dict[str, str], context: GraphManager | str | dict
+    ) -> GraphManager:
+        """
+        Apply SPDX licenses to nodes from a {label: expression} map, similar to parse().
+
+        The keys in license_map must be node labels starting with '//' (e.g. '//src/main.c').
+        The value is an SPDX license expression string.
+
+        Steps:
+            - Normalize context into a GraphManager.
+            - For each entry, validate label, strip leading '//' to get file path,
+              parse the SPDX expression (optionally post-process with remove_ref_lang),
+              then write node['licenses'] and node['test'] = expr + '_call'.
+            - If --file-shadow is provided, apply shadow rules afterwards.
+            - If --output is provided, save to {output}/origin.json.
+
+        Args:
+            license_map (dict[str, str]): Mapping of node labels (must start with '//')
+                to SPDX license expressions.
+            context (GraphManager | str | dict): GraphManager instance, a file path to a
+                GraphManager JSON export, or a dict representation.
+
+        Returns:
+            GraphManager: The updated GraphManager instance.
+
+        Raises:
+            TypeError: If license_map is not a dict.
+            ValueError: If a key does not start with '//' or context construction fails.
+            FileNotFoundError: If a provided context path does not exist.
+        """
+        if not isinstance(license_map, dict):
+            raise TypeError("license_map must be a dict[str, str].")
+
+        gm = self._normalize_context(context, allow_none=False)
+        proproc = (
+            self.remove_ref_lang if getattr(self.args, "rm_ref_lang", False) else None
+        )
+
+        for label, expr in (license_map or {}).items():
+            if not isinstance(label, str) or not label.startswith("//"):
+                raise ValueError(f"License map key must start with '//': {label!r}")
+
+            file_path = label[2:].replace("\\", "/")
+            spdx_results = self.spdx_parser(expr, file_path, proprocessor=proproc)
+            if spdx_results:
+                self.add_license(gm, file_path, spdx_results, expr + "_call")
+
+        if getattr(self.args, "file_shadow", None):
+            print("Parsing shadow license (from __call__)...")
+            self.parse_shadow(self.args.file_shadow, gm)
+
+        if output := getattr(self.args, "output", None):
+            os.makedirs(output, exist_ok=True)
+            gm.save(output + "/origin.json")
+
+        return gm
+
     def __init__(self, args: argparse.Namespace, config: Config):
         super().__init__(args, config)
         self.checker = Checker()
         self.spdx_parser = SPDXParser()
-        self.count = set()
+        self.license_map: dict[str, str] = {}
 
-    def add_license(self, context: GraphManager, file_path: str, spdx_results: DualLicense, test):
+    def add_license(
+        self, context: GraphManager, file_path: str, spdx_results: DualLicense, test
+    ) -> str | None:
         parent_label = "//" + file_path.replace("\\", "/")
 
         context_node = context.query_node_by_label(parent_label)
@@ -73,11 +135,23 @@ class ScancodeParser(BaseParser):
         if context_node and spdx_results:
             context_node["licenses"] = spdx_results
             context_node["test"] = test
-            self.count.add(parent_label)
+            return parent_label
 
-    def _apply_shadow_licenses(self, context: GraphManager, shadow_patterns: dict[str, str]):
+        return None
+
+    def _record_license_expr(self, label: str | None, expr: str | None) -> None:
+        """Store raw SPDX expressions keyed by node label for scancode.json export."""
+        if label and expr:
+            self.license_map[label] = expr
+
+    def apply_shadow_licenses(
+        self, context: GraphManager, shadow_patterns: dict[str, str]
+    ):
         """
-        apply shadow licenses to nodes in the context based on wildcard patterns.
+        Apply shadow licenses to nodes in the context based on patterns.
+
+        Supports both direct matches (e.g., "//NOTICE") and wildcard patterns
+        (e.g., "//kernel/*"). Applies to all node types, not just code nodes.
 
         Args:
             context: GraphManager instance containing the nodes
@@ -85,21 +159,40 @@ class ScancodeParser(BaseParser):
         """
         spdx = SPDXParser()
 
+        # 分离直接匹配和通配符模式
+        direct_matches = {}
+        wildcard_patterns = {}
+        for pattern, license_str in shadow_patterns.items():
+            if "*" in pattern or "?" in pattern or "[" in pattern:
+                wildcard_patterns[pattern] = license_str
+            else:
+                direct_matches[pattern] = license_str
+
         # 预先解析所有的 licenses，避免重复解析
         parsed_licenses = {}
-        for pattern, license_str in shadow_patterns.items():
+        for license_str in shadow_patterns.values():
             if license_str not in parsed_licenses:
                 parsed_licenses[license_str] = spdx(license_str)
 
-        # 只遍历 code 类型的节点
-        for node_id, node_data in context.nodes(data=True):
-            if node_data.get("type") == "code":
-                for pattern, license_str in shadow_patterns.items():
-                    # 修正：fnmatch 的参数顺序应该是 (string, pattern)
-                    if fnmatch.fnmatch(node_id, pattern):  # 修正参数顺序
+        # 处理直接匹配
+        for key, license_str in direct_matches.items():
+            spdx_license = parsed_licenses[license_str]
+            if spdx_license:
+                if context.modify_node_attribute(key, "licenses", spdx_license):
+                    print(
+                        f"Applied shadow license '{license_str}' to '{key}' (direct match)"
+                    )
+
+        # 处理通配符模式 - 遍历所有节点
+        if wildcard_patterns:
+            for node_id, node_data in context.nodes(data=True):
+                for pattern, license_str in wildcard_patterns.items():
+                    if fnmatch.fnmatch(node_id, pattern):
                         spdx_license = parsed_licenses[license_str]
                         if spdx_license:
-                            context.modify_node_attribute(node_id, "licenses", spdx_license)
+                            context.modify_node_attribute(
+                                node_id, "licenses", spdx_license
+                            )
                             print(
                                 f"Applied shadow license '{license_str}' to '{node_id}' (matched pattern: '{pattern}')"
                             )
@@ -147,10 +240,12 @@ class ScancodeParser(BaseParser):
             spdx_license = parsed_direct_licenses[license_str]
             if spdx_license:
                 context.modify_node_attribute(key, "licenses", spdx_license)
-                print(f"Applied shadow license '{license_str}' to '{key}' (direct match)")
+                print(
+                    f"Applied shadow license '{license_str}' to '{key}' (direct match)"
+                )
 
         if wildcard_patterns:
-            self._apply_shadow_licenses(context, wildcard_patterns)
+            self.apply_shadow_licenses(context, wildcard_patterns)
 
         return context
 
@@ -188,29 +283,53 @@ class ScancodeParser(BaseParser):
                     if rel_path:
                         file_path = os.path.join(rel_path, match["from_file"])
                     else:
-                        file_path = os.path.relpath(match["from_file"], match["from_file"].split(os.sep)[0])
+                        file_path = os.path.relpath(
+                            match["from_file"], match["from_file"].split(os.sep)[0]
+                        )
 
                     spdx_results = self.spdx_parser(
                         match["license_expression_spdx"],
                         file_path,
-                        proprocessor=self.remove_ref_lang if self.args.rm_ref_lang else None,
+                        proprocessor=(
+                            self.remove_ref_lang if self.args.rm_ref_lang else None
+                        ),
                     )
 
                     if spdx_results:
-                        self.add_license(context, file_path, spdx_results, match["license_expression_spdx"] + "_m")
+                        label = self.add_license(
+                            context,
+                            file_path,
+                            spdx_results,
+                            match["license_expression_spdx"] + "_m",
+                        )
+                        self._record_license_expr(label, match["license_expression_spdx"])
 
             for file in scancode_results["files"]:
                 if rel_path:
                     file_path = os.path.join(rel_path, file["path"])
                 else:
-                    file_path = os.path.relpath(file["path"], file["path"].split(os.sep)[0])
+                    file_path = os.path.relpath(
+                        file["path"], file["path"].split(os.sep)[0]
+                    )
                 if file["detected_license_expression_spdx"]:
 
-                    spdx_results = self.spdx_parser(file["detected_license_expression_spdx"], file_path)
+                    spdx_results = self.spdx_parser(
+                        file["detected_license_expression_spdx"], file_path
+                    )
 
-                    self.add_license(context, file_path, spdx_results, file["detected_license_expression_spdx"] + "_f")
+                    label = self.add_license(
+                        context,
+                        file_path,
+                        spdx_results,
+                        file["detected_license_expression_spdx"] + "_f",
+                    )
+                    self._record_license_expr(
+                        label, file["detected_license_expression_spdx"]
+                    )
 
-    def parse(self, project_path: str, context: Optional[GraphManager] = None) -> GraphManager:
+    def parse(
+        self, project_path: str, context: Optional[GraphManager] = None
+    ) -> GraphManager:
         """
         The path of the scancode's output is relative path, whatever you pass absolute path or relative path.
 
@@ -224,34 +343,40 @@ class ScancodeParser(BaseParser):
         ```
         """
 
+        # Reset export cache for each parse invocation
+        self.license_map = {}
+
         if getattr(self.args, "scancode_file", None):
             if not os.path.exists(self.args.scancode_file):
                 raise FileNotFoundError(f"File not found: {self.args.scancode_file}")
             self.parse_json(self.args.scancode_file, context)
         elif getattr(self.args, "scancode_dir", None):
             if not os.path.exists(self.args.scancode_dir):
-                raise FileNotFoundError(f"Directory not found: {self.args.scancode_dir}")
-            for root, _, files in track(os.walk(self.args.scancode_dir), "Parsing scancode's output..."):
+                raise FileNotFoundError(
+                    f"Directory not found: {self.args.scancode_dir}"
+                )
+            for root, _, files in track(
+                os.walk(self.args.scancode_dir), "Parsing scancode's output..."
+            ):
                 for file in files:
                     if file.endswith(".json"):
                         self.parse_json(os.path.join(root, file), context)
 
-            json.dump(
-                list(
-                    set(node[0] for node in context.nodes(data=True) if node[1].get("type", None) == "code")
-                    - self.count
-                ),
-                open("scancode.json", "w", encoding="utf-8"),
-            )
+            with open("scancode.json", "w", encoding="utf-8") as export_file:
+                json.dump(self.license_map, export_file, ensure_ascii=False, indent=2)
         else:
             raise ValueError("The path of the scancode's output is not provided.")
 
-        if getattr(self.args, "shadow_license", None):
+        if getattr(self.args, "file_shadow", None):
             print("Parsing shadow license...")
-            self.parse_shadow(self.args.shadow_license, context)
+            self.parse_shadow(self.args.file_shadow, context)
 
         if output := getattr(self.args, "output", None):
             os.makedirs(output, exist_ok=True)
             context.save(output + "/origin.json")
 
         return context
+
+
+if __name__ == "__main__":
+    print(ScancodeParser(" --rm-ref-lang", None))

@@ -60,7 +60,7 @@ class GnParser(BaseParser):
     _parser_pool: AsyncParserPool
 
     arg_table = {
-        "--gn_file": {"type": str, "help": "path to the gn deps graph (JSON)", "group": "gn"},
+        "--gn-file": {"type": str, "help": "path to the gn deps graph (JSON)", "group": "gn"},
         "--ignore-test": {
             "action": "store_true",
             "help": "Ignore targets where `testonly` is true.",
