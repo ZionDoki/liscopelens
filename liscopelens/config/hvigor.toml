@@ -1,7 +1,7 @@
-# _ if "DEFAULT" in permissive_spreads, then permissive license in any circumstances
-# _ have to be spread to upstream components
+# LiScopeLens propagation configuration aligned with depanalyzer node types
 
-
+# If "DEFAULT" is in permissive_spreads, then permissive license in any
+# circumstances will be spread to upstream components.
 blacklist = []
 license_isolations = []
 permissive_spreads = ["COMPILE", "STATIC_LINKING"]
@@ -13,24 +13,36 @@ default_edge_behavior = "inherit"
 
 [edge_literal_mapping]
 # Common edge types in Hvigor projects
-"dependency" = "DEPENDENCY"
-"include" = "INCLUDE"
-"link" = "STATIC_LINKING"
-"dynamic_link" = "DYNAMIC_LINKING"
-"compile_depend" = "COMPILE"
-"runtime_depend" = "RUNTIME"
+dependency = "DEPENDENCY"
+include = "INCLUDE"
+link = "STATIC_LINKING"
+dynamic_link = "DYNAMIC_LINKING"
+compile_depend = "COMPILE"
+runtime_depend = "RUNTIME"
 
 [literal_mapping]
-native_module = "DYNAMIC_LINKING"
-project = "COMPILE"
+code = "COMPILE"
+system_header = "COMPILE"
+project_header = "COMPILE"
+header = "COMPILE"
+config = "GENERATED"
+build_config = "GENERATED"
+subdirectory = "COMPILE"
 module = "COMPILE"
-arkts_code = "COMPILE"
-native_code = "COMPILE"
-resource = "GENERATED"
-file = "COMPILE"
-external_package = "COMPILE"
-entry = "COMPILE"
+target = "COMPILE"
+artifact = "COMPILE"
+process = "COMPILE"
+toolchain = "COMPILE"
+proxy = "STATIC_LINKING"
+external_library = "STATIC_LINKING"
+external_dep = "STATIC_LINKING"
+hap = "COMPILE"
+hsp = "DYNAMIC_LINKING"
 har = "STATIC_LINKING"
-shared = "DYNAMIC_LINKING"
-feature = "COMPILE"
+shared_library = "DYNAMIC_LINKING"
+static_library = "STATIC_LINKING"
+executable = "COMPILE"
+asset = "GENERATED"
+scc_cluster = "COMPILE"
+code_scc_cluster = "COMPILE"
 unknown = "COMPILE"

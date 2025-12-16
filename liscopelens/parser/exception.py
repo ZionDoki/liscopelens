@@ -23,6 +23,7 @@ The basic parser for the exception licenses.
 import copy
 import warnings
 from argparse import Namespace
+from pathlib import Path
 
 from typing import Optional
 
@@ -60,6 +61,18 @@ class BaseExceptionParser(BaseParser):
 
         self.all_licenes = load_licenses()
         self.all_exceptions = load_exceptions()
+
+    def __call__(
+        self,
+        context: GraphManager | str | dict | None,
+        *,
+        project_path: str | Path | None = None,
+    ) -> GraphManager:
+        """Run exception inference in a functional style."""
+
+        gm = self._normalize_context(context, allow_none=False)
+        proj = str(project_path) if project_path is not None else ""
+        return self.parse(proj, gm)
 
     def parse(self, project_path: str, context: Optional[GraphManager] = None) -> GraphManager:
 

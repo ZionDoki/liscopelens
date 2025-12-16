@@ -32,9 +32,9 @@ from .parser import PARSER_ENTRIES
 
 def cli():
     """Command line interface of the project."""
-    parser = argparse.ArgumentParser(description="部件兼容性分析工具")
-    parser.add_argument("project_path", type=str, help="待检测项目路径")
-    parser.add_argument("-c", "--config", type=str, default="", help="配置文件路径")
+    parser = argparse.ArgumentParser(description="Software Compatibility Analysis Tool")
+    parser.add_argument("project_path", type=str, help="project repository path to analyze")
+    parser.add_argument("-c", "--config", type=str, default="", help="compatible policy config file path")
 
     console = Console()
 
@@ -44,7 +44,14 @@ def cli():
         arg_groups = {}
         setted_args = set()
         for p in parser_entry.parsers:
-            for args_name, args_setting in p.arg_table.items():
+            for args_name, _args_setting in p.arg_table.items():
+
+                # Work on a copy to avoid mutating class-level arg tables
+                args_setting = dict(_args_setting)
+
+                # Filter out parser-only args
+                if "parser_only" in args_setting:
+                    args_setting.pop("parser_only")
 
                 if args_name in setted_args:
                     continue
@@ -52,7 +59,9 @@ def cli():
                 if "group" in args_setting:
                     group_name = args_setting.pop("group")
                     if group_name not in arg_groups:
-                        arg_groups[group_name] = sub_parser.add_mutually_exclusive_group(required=True)
+                        arg_groups[group_name] = (
+                            sub_parser.add_mutually_exclusive_group(required=True)
+                        )
 
                     arg_groups[group_name].add_argument(args_name, **args_setting)
                 else:
@@ -74,7 +83,9 @@ def cli():
 
     project_path = Path(args.project_path).resolve()
     if not project_path.exists():
-        console.print(f"[bold red]Project path does not exist:[/bold red] {project_path}")
+        console.print(
+            f"[bold red]Project path does not exist:[/bold red] {project_path}"
+        )
         return
 
     PARSER_ENTRIES[args.command](args, config).parse(project_path, None)

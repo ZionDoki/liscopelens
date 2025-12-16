@@ -1,0 +1,3 @@
+from liscopelens.infer import generate_knowledge_graph
+
+generate_knowledge_graph(reinfer=True)

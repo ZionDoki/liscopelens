@@ -40,6 +40,10 @@ escape_scope = []
 protect_scope = []
 escape_scope = []
 
+[must.include_notice]
+protect_scope = []
+escape_scope = []
+
 [cannot.impose_further_restriction]
 protect_scope = []
 escape_scope = ["TRADEMARK"]
