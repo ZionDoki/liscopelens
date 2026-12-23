@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from liscopelens.app import cli
 from liscopelens.parser.clang.entry import CParserEntry
+from liscopelens.utils import load_config
 
 
 class CliConfigurationTests(unittest.TestCase):
@@ -23,3 +24,13 @@ class CliConfigurationTests(unittest.TestCase):
             ):
                 cli()
                 load.assert_called_once_with(*expected)
+
+
+class EdgeConfigurationTests(unittest.TestCase):
+    def test_builtin_edge_policy(self):
+        config = load_config("edge_example")
+        self.assertEqual(config.edge_isolations, ["RUNTIME_DEPENDENCY"])
+        self.assertEqual(config.edge_permissive_spreads, ["INCLUDE", "LINKING"])
+        self.assertEqual(config.default_edge_behavior, "inherit")
+        self.assertNotIn("default_edge_behavior", config.edge_literal_mapping)
+        self.assertEqual(config.edge_literal2enum("runtime_depends"), "RUNTIME_DEPENDENCY")

@@ -366,10 +366,16 @@ generated_file = "GENERATED"
 
 ### Full Configuration with Edge Types
 
+Place all policy settings before the first TOML table. Keys following
+`[edge_literal_mapping]` become entries in that mapping.
+
 ```toml
 blacklist = ["GPL-3.0-only"]
 license_isolations = ["EXECUTABLE"]
 permissive_spreads = ["COMPILE", "STATIC_LINKING"]
+edge_isolations = ["RUNTIME_DEPENDENCY"]
+edge_permissive_spreads = ["INCLUDE", "LINKING"]
+default_edge_behavior = "inherit"
 
 [literal_mapping]
 code = "COMPILE"
@@ -383,10 +389,6 @@ depends_on = "DEPENDENCY"
 includes = "INCLUDE"
 links_to = "LINKING"
 runtime_depends = "RUNTIME_DEPENDENCY"
-
-edge_isolations = ["RUNTIME_DEPENDENCY"]
-edge_permissive_spreads = ["INCLUDE", "LINKING"]
-default_edge_behavior = "inherit"
 ```
 
 ---
@@ -445,11 +447,11 @@ permissive_spreads = ["COMPILE", "STATIC_LINKING", "DYNAMIC_LINKING"]
 To make this effective, you must enable edge rules by providing an `edge_literal_mapping` (and ensure your graph edges carry a kind field such as `label` or `type`).
 
 ```toml
+default_edge_behavior = "block"
+
 [edge_literal_mapping]
 deps = "DEPENDENCY"
 sources = "COMPILE_DEPENDENCY"
-
-default_edge_behavior = "block"
 ```
 
 ### GN Graph: Map `deps` vs `sources`
@@ -457,12 +459,12 @@ default_edge_behavior = "block"
 In the built-in GN pipeline, edges carry `label="deps"` and `label="sources"`. You can map these labels and then selectively block/allow propagation per edge kind:
 
 ```toml
+# Block propagation across all other edge kinds.
+default_edge_behavior = "block"
+
 [edge_literal_mapping]
 deps = "DEPENDENCY"
 sources = "SOURCE_INTEGRATION"
-
-# Example: treat any other edge kind as non-propagating
-default_edge_behavior = "block"
 ```
 
 ---
