@@ -34,13 +34,16 @@ def cli():
     """Command line interface of the project."""
     parser = argparse.ArgumentParser(description="Software Compatibility Analysis Tool")
     parser.add_argument("project_path", type=str, help="project repository path to analyze")
-    parser.add_argument("-c", "--config", type=str, default="", help="compatible policy config file path")
+    config_help = "Built-in policy name or path to a TOML configuration file"
+    parser.add_argument("-c", "--config", default="", help=config_help)
 
     console = Console()
 
     subparsers = parser.add_subparsers(dest="command", required=True)
     for entry_name, parser_entry in PARSER_ENTRIES.items():
         sub_parser = subparsers.add_parser(entry_name, help=parser_entry.entry_help)
+        # Preserve a policy supplied before the subcommand when none follows it.
+        sub_parser.add_argument("-c", "--config", default=argparse.SUPPRESS, help=config_help)
         arg_groups = {}
         setted_args = set()
         for p in parser_entry.parsers:

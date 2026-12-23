@@ -33,3 +33,4 @@ output
 
 
 test_*
+!tests/test_*.py
