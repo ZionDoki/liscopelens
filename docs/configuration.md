@@ -22,7 +22,7 @@ Liscopelens runs a multi-stage pipeline. The same config object is shared across
 - **Propagation policy**:
   - `license_isolations` and `permissive_spreads` are applied when computing each node’s outbound obligations.
 - **Edge policy** (`edge_literal_mapping`, `edge_isolations`, `edge_permissive_spreads`, `default_edge_behavior`) is applied while traversing edges during propagation.
-  - Edge rules only have an effect if your graph edges carry a “kind” attribute (see the Edge section below).
+  - The propagation stage reads edge types from `type`, `label`, or `kind`.
 - **Blacklist** (`blacklist`) is not a propagation filter; it is treated as an immediate incompatibility signal in compatibility checking and is also used during exception processing for “-or-later” variants.
 
 ### Loading Configuration
@@ -185,7 +185,7 @@ generated_file = "GENERATED"
 
 Edge controls are optional. If you do not set any edge configuration (both `edge_literal_mapping` and `edge_isolations` are empty), the propagation stage ignores edge kinds and behaves as “legacy/default”: obligations can flow across any edge that exists in the graph.
 
-To make edge rules effective, your graph edges must carry a “kind” field that the propagation stage can read and map. In the built-in GN pipeline, edge kind is stored on the attribute `label` (typically `deps` and `sources`). In custom graphs you may prefer an explicit `type` attribute.
+The propagation stage checks `type`, then `label`, then `kind` and uses the first nonempty value. GN uses `label` for `deps` and `sources`. Graphs exported by DepAnalyzer can use `kind` alone. When the selected value has no mapping, `default_edge_behavior` applies.
 
 #### edge_literal_mapping
 
@@ -401,7 +401,7 @@ When a config “does nothing”, it is almost always because the literals in yo
 2. **Map node types**: ensure every `node["type"]` you care about appears as a key in `[literal_mapping]`.
 3. **Pick boundaries**: set `license_isolations` to the conditions that should stop obligations (e.g. `EXECUTABLE`).
 4. **Pick permissive spread rules**: set `permissive_spreads` (or use `"DEFAULT"` if you want permissive licenses to always propagate).
-5. **(Optional) Inspect edge kinds**: decide whether your edge kind is stored in `label` (GN) or `type` (custom), then map it via `[edge_literal_mapping]`.
+5. Check which of `type`, `label`, or `kind` supplies the edge value and map it via `[edge_literal_mapping]`.
 6. **Decide unmapped-edge behavior**: set `default_edge_behavior` to `"block"` if you want to treat unmapped edges as non-propagating.
 
 ## Debugging Tips
@@ -409,7 +409,7 @@ When a config “does nothing”, it is almost always because the literals in yo
 - CLI prints the loaded config object at startup; confirm what it actually loaded.
 - Export graphs (e.g. `out/propagated.json`, `out/compatible_checked.json`) and inspect:
   - node `type` values
-  - edge `label` / `type` values
+  - edge `type`, `label`, and `kind` values
 
 ## Propagation Behavior Matrix
 
@@ -444,7 +444,7 @@ permissive_spreads = ["COMPILE", "STATIC_LINKING", "DYNAMIC_LINKING"]
 
 ### Strict Mode - Block Unmapped Edge Kinds
 
-To make this effective, you must enable edge rules by providing an `edge_literal_mapping` (and ensure your graph edges carry a kind field such as `label` or `type`).
+Enable edge rules by providing an `edge_literal_mapping` for the values you want to allow.
 
 ```toml
 default_edge_behavior = "block"
