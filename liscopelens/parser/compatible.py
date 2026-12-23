@@ -139,8 +139,8 @@ class BaseCompatiblityParser(BaseParser):
         self,
         license_a: str,
         license_b: str,
-        scope_a: Scope,
-        scope_b: Scope,
+        scope_a: Optional[Scope],
+        scope_b: Optional[Scope],
         ignore_unk=False,
         condition_type: Optional[str] = None,
     ) -> CompatibleType:
@@ -150,7 +150,9 @@ class BaseCompatiblityParser(BaseParser):
         Usage:
             ```
             parser = BaseCompatiblityParser(args, config)
-            parser.check_compatiblity("GPL-2.0-only", "GPL-3.0-or-later", Scope.from_str("UNIVERSAL"))
+            parser.check_compatiblity(
+                "LGPL-2.1-only", "Apache-2.0", None, None, condition_type="shared_library"
+            )
             ```
 
         Args:
@@ -159,6 +161,7 @@ class BaseCompatiblityParser(BaseParser):
             - scope_a (Scope): The scope of the first license
             - scope_b (Scope): The scope of the second license
             - ignore_unk (bool): Ignore unknown licenses
+            - condition_type (str): Raw node type used to fill missing license scopes
 
         Returns:
             CompatibleType: The compatibility type
@@ -170,8 +173,8 @@ class BaseCompatiblityParser(BaseParser):
         if ignore_unk:
             compatible_results += (CompatibleType.UNKNOWN,)
 
-        # Convert condition type to enum if provided
-        if condition_type:
+        # Keep scopes carried by dependencies and map the node type only once.
+        if condition_type and (scope_a is None or scope_b is None):
             condition_enum = self.parse_condition(condition_type)
             if condition_enum:
                 scope_a = Scope({condition_enum: set()}) if scope_a is None else scope_a
@@ -444,9 +447,6 @@ class BaseCompatiblityParser(BaseParser):
         ignore_unk = getattr(self.args, "ignore_unk", False)
         blacklist = getattr(self.config, "blacklist", [])
 
-        # 节点类型到预设类型的映射缓存，避免重复转换
-        condition_cache: dict[str, Optional[str]] = {}
-
         if not context:
             raise ValueError("The context should not be None")
 
@@ -486,26 +486,16 @@ class BaseCompatiblityParser(BaseParser):
                     dual_before_check = context.nodes()[current_node].get(
                         "before_check", None
                     )
-                    node_type = context.nodes()[current_node].get("type", None)
-
-                    # 获取节点的预设类型
-                    if node_type:
-                        if node_type not in condition_cache:
-                            condition_cache[node_type] = self.parse_condition(node_type)
-                        condition_enum = condition_cache[node_type]
-                    else:
-                        condition_enum = None
 
                     if dual_before_check is None:
                         progress.update(task, advance=1)
                         continue
 
-                    # 在兼容性检查时传入条件类型
                     dual_after_check, conflicts = self.filter_dual_license(
                         dual_before_check,
                         blacklist=blacklist,
                         ignore_unk=ignore_unk,
-                        condition_type=condition_enum,
+                        condition_type=context.nodes()[current_node].get("type"),
                     )
 
                     current_outbound = context.nodes()[current_node].get(

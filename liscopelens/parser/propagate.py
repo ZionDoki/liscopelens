@@ -67,6 +67,11 @@ class BasePropagateParser(BaseParser):
         """
         return self.config.edge_literal2enum(edge_type)
 
+    def _edge_condition(self, edge_data: dict) -> Optional[str]:
+        """Prefer explicit types and GN labels over a dependency graph's kind."""
+        literal = edge_data.get("type") or edge_data.get("label") or edge_data.get("kind")
+        return self.parse_edge_condition(literal) if literal else None
+
     def reverse_topological_sort(self, graph: nx.DiGraph | nx.MultiDiGraph):
         """
         Reverse topological sort of the graph
@@ -272,23 +277,9 @@ class BasePropagateParser(BaseParser):
         Returns:
             bool: True if propagation should occur, False otherwise
         """
-        # Edge kind may be stored under different attribute names depending on
-        # the upstream graph builder. The built-in GN parser uses `label`,
-        # while custom graphs may use `type`.
-        edge_type = edge_data.get("type") or edge_data.get("label")
-        if edge_type is None:
-            # No edge type specified, use default behavior
-            return self.config.default_edge_behavior != "block"
-
-        edge_condition = self.parse_edge_condition(edge_type)
+        edge_condition = self._edge_condition(edge_data)
         if edge_condition is None:
-            # Edge type not mapped, use default behavior
-            if self.config.default_edge_behavior == "block":
-                return False
-            elif self.config.default_edge_behavior == "allow":
-                return True
-            else:  # inherit
-                return True
+            return self.config.default_edge_behavior != "block"
 
         # Check if edge condition blocks propagation
         if edge_condition in self.config.edge_isolations:
@@ -317,13 +308,7 @@ class BasePropagateParser(BaseParser):
         Returns:
             DualLicense: The modified licenses after applying edge rules
         """
-        # Keep consistent with should_propagate_through_edge(): accept both
-        # `type` and `label` as the edge kind field.
-        edge_type = edge_data.get("type") or edge_data.get("label")
-        if edge_type is None:
-            return dual_lic
-
-        edge_condition = self.parse_edge_condition(edge_type)
+        edge_condition = self._edge_condition(edge_data)
         if edge_condition is None:
             return dual_lic
 
