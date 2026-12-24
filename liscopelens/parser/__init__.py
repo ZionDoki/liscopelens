@@ -18,5 +18,6 @@
 
 from .clang.entry import CParserEntry, CExportSubgraphEntry
 from .inspector.entry import QueryEntry
+from .decycle import DecycleParser
 
 PARSER_ENTRIES = {"clang": CParserEntry, "inspect": QueryEntry, "subgraph": CExportSubgraphEntry}

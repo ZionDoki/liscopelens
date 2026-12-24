@@ -67,6 +67,11 @@ class BasePropagateParser(BaseParser):
         """
         return self.config.edge_literal2enum(edge_type)
 
+    def _edge_condition(self, edge_data: dict) -> Optional[str]:
+        """Prefer explicit types and GN labels over a dependency graph's kind."""
+        literal = edge_data.get("type") or edge_data.get("label") or edge_data.get("kind")
+        return self.parse_edge_condition(literal) if literal else None
+
     def reverse_topological_sort(self, graph: nx.DiGraph | nx.MultiDiGraph):
         """
         Reverse topological sort of the graph
@@ -114,13 +119,18 @@ class BasePropagateParser(BaseParser):
             dict: The merged license
         """
         ret = (
-            {modal: self.checker.get_modal_features(lic_a.unit_spdx, modal) for modal in ("can", "must", "cannot")}
+            {
+                modal: self.checker.get_modal_features(lic_a.unit_spdx, modal)
+                for modal in ("can", "must", "cannot")
+            }
             if isinstance(lic_a, DualUnit)
             else lic_a
         )
 
         return {
-            modal: self.checker.get_modal_features(lic_b.unit_spdx, modal).union(ret[modal])
+            modal: self.checker.get_modal_features(lic_b.unit_spdx, modal).union(
+                ret[modal]
+            )
             for modal in ("can", "must", "cannot")
         }
 
@@ -191,9 +201,14 @@ class BasePropagateParser(BaseParser):
         if len(dual_lic) > 1:
             return reduce(self._merge_helper, itertools.chain(*dual_lic))
 
-        return {modal: self.get_feats(next(iter(dual_lic)).unit_spdx, modal) for modal in ("can", "must", "cannot")}
+        return {
+            modal: self.get_feats(next(iter(dual_lic)).unit_spdx, modal)
+            for modal in ("can", "must", "cannot")
+        }
 
-    def get_strict_outbound(self, dual_lic: DualLicense, reverse: bool = False) -> DualLicense:
+    def get_strict_outbound(
+        self, dual_lic: DualLicense, reverse: bool = False
+    ) -> DualLicense:
         """
         Get the strict outbound licenses.
 
@@ -249,7 +264,9 @@ class BasePropagateParser(BaseParser):
 
         return DualLicense([ret_group])
 
-    def should_propagate_through_edge(self, edge_data: dict, current_condition: Optional[str]) -> bool:
+    def should_propagate_through_edge(
+        self, edge_data: dict, current_condition: Optional[str]
+    ) -> bool:
         """
         Check if licenses should propagate through the given edge based on edge type configuration.
 
@@ -260,20 +277,9 @@ class BasePropagateParser(BaseParser):
         Returns:
             bool: True if propagation should occur, False otherwise
         """
-        edge_type = edge_data.get("type", None)
-        if edge_type is None:
-            # No edge type specified, use default behavior
-            return self.config.default_edge_behavior != "block"
-
-        edge_condition = self.parse_edge_condition(edge_type)
+        edge_condition = self._edge_condition(edge_data)
         if edge_condition is None:
-            # Edge type not mapped, use default behavior
-            if self.config.default_edge_behavior == "block":
-                return False
-            elif self.config.default_edge_behavior == "allow":
-                return True
-            else:  # inherit
-                return True
+            return self.config.default_edge_behavior != "block"
 
         # Check if edge condition blocks propagation
         if edge_condition in self.config.edge_isolations:
@@ -302,11 +308,7 @@ class BasePropagateParser(BaseParser):
         Returns:
             DualLicense: The modified licenses after applying edge rules
         """
-        edge_type = edge_data.get("type", None)
-        if edge_type is None:
-            return dual_lic
-
-        edge_condition = self.parse_edge_condition(edge_type)
+        edge_condition = self._edge_condition(edge_data)
         if edge_condition is None:
             return dual_lic
 
@@ -322,10 +324,18 @@ class BasePropagateParser(BaseParser):
 
                     # Apply edge-specific propagation logic
                     if self.checker.is_copyleft(lic.unit_spdx):
-                        new_group.add(DualUnit(lic["spdx_id"], current_condition, lic["exceptions"]))
+                        new_group.add(
+                            DualUnit(
+                                lic["spdx_id"], current_condition, lic["exceptions"]
+                            )
+                        )
                     else:
                         # Permissive license propagates through this edge type
-                        new_group.add(DualUnit(lic["spdx_id"], current_condition, lic["exceptions"]))
+                        new_group.add(
+                            DualUnit(
+                                lic["spdx_id"], current_condition, lic["exceptions"]
+                            )
+                        )
 
                 if new_group:
                     new.add(frozenset(new_group))
@@ -333,7 +343,9 @@ class BasePropagateParser(BaseParser):
 
         return dual_lic
 
-    def get_outbound(self, dual_lic: DualLicense, condition: Optional[str]) -> DualLicense:
+    def get_outbound(
+        self, dual_lic: DualLicense, condition: Optional[str]
+    ) -> DualLicense:
         """
         Get the outbound licenses.
 
@@ -362,23 +374,34 @@ class BasePropagateParser(BaseParser):
                 if not self.checker.is_license_exist(lic.unit_spdx):
                     continue
 
-                if lic["condition"] in self.config.license_isolations or condition in self.config.license_isolations:
+                if (
+                    lic["condition"] in self.config.license_isolations
+                    or condition in self.config.license_isolations
+                ):
                     continue
 
-                relicense_id = self.checker.get_relicense(lic.unit_spdx, scope=Scope({condition: set()}))
+                relicense_id = self.checker.get_relicense(
+                    lic.unit_spdx, scope=Scope({condition: set()})
+                )
 
                 if relicense_id == "public-domain":
                     continue
 
                 if self.checker.is_copyleft(lic.unit_spdx):
-                    new_group.add(DualUnit(lic["spdx_id"], condition, lic["exceptions"]))
+                    new_group.add(
+                        DualUnit(lic["spdx_id"], condition, lic["exceptions"])
+                    )
 
                 # * when the license is not copyleft, we need to check current component condition whether is in the permissive_spreads
                 elif condition in self.config.permissive_spreads or default_spread:
-                    new_group.add(DualUnit(lic["spdx_id"], condition, lic["exceptions"]))
+                    new_group.add(
+                        DualUnit(lic["spdx_id"], condition, lic["exceptions"])
+                    )
 
                 elif condition is None:
-                    new_group.add(DualUnit(lic["spdx_id"], condition, lic["exceptions"]))
+                    new_group.add(
+                        DualUnit(lic["spdx_id"], condition, lic["exceptions"])
+                    )
 
             if new_group:
                 new.add(frozenset(new_group))
@@ -386,16 +409,31 @@ class BasePropagateParser(BaseParser):
                 # _ Give preference to groups without outbound licenses
                 return DualLicense([])
 
-        # ! when only calculate the propagation of the licenses, filter stricter licenses will cause unepxected result
-        # return self.get_strict_outbound(new, reverse=True)
+        # ! when only calculate the propagation of the licenses,
+        # ! filter stricter licenses will cause unepxected result
         return new
 
-    def parse(self, project_path: Path, context: Optional[GraphManager] = None) -> GraphManager:
+    def __call__(
+        self,
+        context: GraphManager | str | dict | None = None,
+        *,
+        project_path: str | Path | None = None,
+    ) -> GraphManager:
+        """Execute propagation directly on a context object."""
+
+        gm = self._normalize_context(context, allow_none=True)
+        proj = Path(project_path) if project_path is not None else Path(".")
+        return self.parse(proj, gm)
+
+    def parse(
+        self, project_path: Path, context: Optional[GraphManager] = None
+    ) -> GraphManager:
         """
         Parse the licenses propagation.
 
-        This function will parse the licenses propagation in the graph. But only adopt the scenario that the
-        licenses in file level, and these file will package to the single binary file or something like that.
+        This function will parse the licenses propagation in the graph. But only adopt
+        the scenario that the licenses in file level, and these file will package to the
+        single binary file or something like that.
 
         Args:
             - project_path (str): The project path
@@ -412,14 +450,18 @@ class BasePropagateParser(BaseParser):
             total_nodes = len(context.graph.nodes)
             task = progress.add_task("[cyan]Parsing propogation...", total=total_nodes)
             for sub in nx.weakly_connected_components(context.graph):
-                for current_node, _, children in self.generate_processing_sequence(context.graph.subgraph(sub).copy()):
+                for current_node, _, children in self.generate_processing_sequence(
+                    context.graph.subgraph(sub).copy()
+                ):
 
                     if license_groups := context.nodes()[current_node].get("licenses"):
                         current_outbound = license_groups
                     else:
                         current_outbound = None
 
-                    current_condition = self.parse_condition(context.nodes()[current_node].get("type", None))
+                    current_condition = self.parse_condition(
+                        context.nodes()[current_node].get("type", None)
+                    )
 
                     if current_condition in self.config.license_isolations:
                         context.nodes()[current_node]["license_isolation"] = True
@@ -432,12 +474,19 @@ class BasePropagateParser(BaseParser):
                             continue
 
                         # Get all edges between current_node and child to check edge types
-                        edges_to_child = context.graph.get_edge_data(current_node, child)
+                        edges_to_child = context.graph.get_edge_data(
+                            current_node, child
+                        )
 
                         # If no edge configuration is available, use legacy behavior
-                        if not self.config.edge_literal_mapping and not self.config.edge_isolations:
+                        if (
+                            not self.config.edge_literal_mapping
+                            and not self.config.edge_isolations
+                        ):
                             # Legacy behavior: no edge type consideration
-                            if child_outbound := context.nodes()[child].get("outbound", None):
+                            if child_outbound := context.nodes()[child].get(
+                                "outbound", None
+                            ):
                                 if not current_outbound:
                                     current_outbound = child_outbound
                                 current_outbound = child_outbound & current_outbound
@@ -450,23 +499,36 @@ class BasePropagateParser(BaseParser):
                             if isinstance(edges_to_child, dict):
                                 for edge_key, edge_data in edges_to_child.items():
                                     # Check if propagation should occur through this edge
-                                    if not self.should_propagate_through_edge(edge_data, current_condition):
+                                    if not self.should_propagate_through_edge(
+                                        edge_data, current_condition
+                                    ):
                                         continue
 
                                     # Apply edge-specific propagation rules
-                                    edge_modified_licenses = self.apply_edge_propagation_rules(
-                                        dual_lic, edge_data, current_condition
+                                    edge_modified_licenses = (
+                                        self.apply_edge_propagation_rules(
+                                            dual_lic, edge_data, current_condition
+                                        )
                                     )
 
                                     if child_propagated_licenses is None:
-                                        child_propagated_licenses = edge_modified_licenses
+                                        child_propagated_licenses = (
+                                            edge_modified_licenses
+                                        )
                                     else:
-                                        child_propagated_licenses = child_propagated_licenses & edge_modified_licenses
+                                        child_propagated_licenses = (
+                                            child_propagated_licenses
+                                            & edge_modified_licenses
+                                        )
                             else:
                                 # Single edge case
-                                if self.should_propagate_through_edge(edges_to_child, current_condition):
-                                    child_propagated_licenses = self.apply_edge_propagation_rules(
-                                        dual_lic, edges_to_child, current_condition
+                                if self.should_propagate_through_edge(
+                                    edges_to_child, current_condition
+                                ):
+                                    child_propagated_licenses = (
+                                        self.apply_edge_propagation_rules(
+                                            dual_lic, edges_to_child, current_condition
+                                        )
                                     )
                         else:
                             # No edge data available, use default behavior
@@ -478,7 +540,9 @@ class BasePropagateParser(BaseParser):
                             if not current_outbound:
                                 current_outbound = child_propagated_licenses
                             else:
-                                current_outbound = child_propagated_licenses & current_outbound
+                                current_outbound = (
+                                    child_propagated_licenses & current_outbound
+                                )
 
                     if not current_outbound:
                         progress.update(task, advance=1)
