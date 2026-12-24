@@ -60,12 +60,13 @@ class GnParser(BaseParser):
     _parser_pool: AsyncParserPool
 
     arg_table = {
-        "--gn_file": {"type": str, "help": "path to the gn deps graph (JSON)", "group": "gn"},
+        "--gn-file": {"type": str, "help": "path to the gn deps graph (JSON)", "group": "gn"},
         "--ignore-test": {
             "action": "store_true",
             "help": "Ignore targets where `testonly` is true.",
             "default": True,
         },
+        "--pass-sda": {"action": "store_true", "help": "Enable Static Dependency Analysis", "default": False},
     }
 
     def _initialize(self):
@@ -270,8 +271,8 @@ class GnParser(BaseParser):
 
                 progress.update(task, advance=1)
 
-        # Print Phase 1 completion and statistics
-        console.print("\n[green]Phase 1 completed - Basic dependency graph built![/green]")
+        if self.args.pass_sda:
+            return context
 
         # Phase 2: Parse includes
         console.print("[cyan]Phase 2: Parsing includes...[/cyan]")
@@ -331,9 +332,6 @@ class GnParser(BaseParser):
 
                     self._parser_pool.seal()
                 progress.update(task, advance=1)
-
-        # Print Phase 2 completion and statistics
-        console.print(f"\n[green]Phase 2 completed - 总共添加了 {files_added_count} 个文件![/green]")
 
         # Verify DAG property
         if nx.is_directed_acyclic_graph(context.graph):

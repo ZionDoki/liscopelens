@@ -41,13 +41,33 @@ from .base import BaseParser
 class BaseCompatiblityParser(BaseParser):
 
     arg_table = {
-        "--ignore-unk": {"action": "store_true", "help": "Ignore unknown licenses", "default": False},
+        "--ignore-unk": {
+            "action": "store_true",
+            "help": "Ignore unknown licenses",
+            "default": False,
+        },
+        "--license-shadow": {
+            "type": str,
+            "help": "The file path which storage license incompatibility shadow rules (JSON format: {license: [ignored_licenses]})",
+            "default": None,
+        },
         "--output": {"type": str, "help": "The outputs path", "default": ""},
     }
 
     def __init__(self, args: argparse.Namespace, config: Config):
         super().__init__(args, config)
         self.checker = Checker()
+        self._global_conflicts_table: dict[str, set[frozenset[str]]] = {}
+
+        # Load license shadow rules from file if provided
+        self.license_shadow: dict[str, list[str]] = {}
+        if license_shadow_path := getattr(args, "license_shadow", None):
+            if os.path.exists(license_shadow_path):
+                with open(license_shadow_path, "r", encoding="utf-8") as f:
+                    self.license_shadow = json.load(f)
+                print(f"Loaded license shadow rules from {license_shadow_path}")
+            else:
+                warnings.warn(f"License shadow file not found: {license_shadow_path}")
 
     def parse_condition(self, condition: str) -> Optional[str]:
         """
@@ -60,6 +80,40 @@ class BaseCompatiblityParser(BaseParser):
             Optional[str]: The parsed enum value, or None if no mapping exists
         """
         return self.config.literal2enum(condition)
+
+    def _is_conflict_shadowed(self, license_a: str, license_b: str) -> bool:
+        """Check if a conflict between two licenses is shadowed (should be ignored).
+
+        A conflict is shadowed if either license_a lists license_b in its shadow rules,
+        or vice versa.
+
+        Args:
+            license_a: First license SPDX ID
+            license_b: Second license SPDX ID
+
+        Returns:
+            bool: True if the conflict should be ignored, False otherwise
+
+        Example:
+            >>> parser.license_shadow = {"GPL-3.0": ["MIT", "Apache-2.0"]}
+            >>> parser._is_conflict_shadowed("GPL-3.0", "MIT")
+            True
+            >>> parser._is_conflict_shadowed("MIT", "GPL-3.0")
+            True
+            >>> parser._is_conflict_shadowed("GPL-3.0", "BSD-3-Clause")
+            False
+        """
+        if not self.license_shadow:
+            return False
+
+        # Check both directions
+        return (
+            license_a in self.license_shadow
+            and license_b in self.license_shadow[license_a]
+        ) or (
+            license_b in self.license_shadow
+            and license_a in self.license_shadow[license_b]
+        )
 
     def topological_traversal(self, graph: nx.DiGraph) -> Generator[str, None, None]:
         """Topological sort the graph."""
@@ -82,8 +136,13 @@ class BaseCompatiblityParser(BaseParser):
             yield node, parents, children
 
     def check_compatiblity(
-        self, license_a: str, license_b: str, scope_a: Scope, scope_b: Scope, ignore_unk=False,
-        condition_type: Optional[str] = None
+        self,
+        license_a: str,
+        license_b: str,
+        scope_a: Optional[Scope],
+        scope_b: Optional[Scope],
+        ignore_unk=False,
+        condition_type: Optional[str] = None,
     ) -> CompatibleType:
         """
         Check the compatibility between two licenses
@@ -91,7 +150,9 @@ class BaseCompatiblityParser(BaseParser):
         Usage:
             ```
             parser = BaseCompatiblityParser(args, config)
-            parser.check_compatiblity("GPL-2.0-only", "GPL-3.0-or-later", Scope.from_str("UNIVERSAL"))
+            parser.check_compatiblity(
+                "LGPL-2.1-only", "Apache-2.0", None, None, condition_type="shared_library"
+            )
             ```
 
         Args:
@@ -100,28 +161,42 @@ class BaseCompatiblityParser(BaseParser):
             - scope_a (Scope): The scope of the first license
             - scope_b (Scope): The scope of the second license
             - ignore_unk (bool): Ignore unknown licenses
+            - condition_type (str): Raw node type used to fill missing license scopes
 
         Returns:
             CompatibleType: The compatibility type
         """
-        compatible_results = (CompatibleType.CONDITIONAL_COMPATIBLE, CompatibleType.UNCONDITIONAL_COMPATIBLE)
+        compatible_results = (
+            CompatibleType.CONDITIONAL_COMPATIBLE,
+            CompatibleType.UNCONDITIONAL_COMPATIBLE,
+        )
         if ignore_unk:
             compatible_results += (CompatibleType.UNKNOWN,)
 
-        # Convert condition type to enum if provided
-        if condition_type:
+        # Keep scopes carried by dependencies and map the node type only once.
+        if condition_type and (scope_a is None or scope_b is None):
             condition_enum = self.parse_condition(condition_type)
             if condition_enum:
                 scope_a = Scope({condition_enum: set()}) if scope_a is None else scope_a
                 scope_b = Scope({condition_enum: set()}) if scope_b is None else scope_b
 
-        license_a2b = self.checker.check_compatibility(license_a, license_b, scope=scope_a)
-        license_b2a = self.checker.check_compatibility(license_b, license_a, scope=scope_b)
+        license_a2b = self.checker.check_compatibility(
+            license_a, license_b, scope=scope_a
+        )
+        license_b2a = self.checker.check_compatibility(
+            license_b, license_a, scope=scope_b
+        )
 
         if license_a2b in compatible_results or license_b2a in compatible_results:
 
-            if license_a2b != license_b2a and CompatibleType.UNCONDITIONAL_COMPATIBLE in (license_a2b, license_b2a):
-                warnings.warn(f"{license_a} -{license_a2b}-> {license_b}, {license_b} -{license_b2a}-> {license_a}.")
+            if (
+                license_a2b != license_b2a
+                and CompatibleType.UNCONDITIONAL_COMPATIBLE
+                in (license_a2b, license_b2a)
+            ):
+                warnings.warn(
+                    f"{license_a} -{license_a2b}-> {license_b}, {license_b} -{license_b2a}-> {license_a}."
+                )
             return license_a2b if license_a2b in compatible_results else license_b2a
 
         return CompatibleType.INCOMPATIBLE
@@ -182,7 +257,12 @@ class BaseCompatiblityParser(BaseParser):
 
             group_rm_flag = False
 
-            new_group = filter(lambda x: (self.checker.is_license_exist(x.unit_spdx) or not ignore_unk), group)
+            new_group = filter(
+                lambda x: (
+                    self.checker.is_license_exist(x.unit_spdx) or not ignore_unk
+                ),
+                group,
+            )
 
             for license_a, license_b in itertools.combinations(new_group, 2):
 
@@ -193,8 +273,16 @@ class BaseCompatiblityParser(BaseParser):
                     group_rm_flag = True
                     continue
 
-                scope_a = Scope({license_a["condition"]: set()}) if license_a["condition"] else license_a["condition"]
-                scope_b = Scope({license_b["condition"]: set()}) if license_b["condition"] else license_b["condition"]
+                scope_a = (
+                    Scope({license_a["condition"]: set()})
+                    if license_a["condition"]
+                    else license_a["condition"]
+                )
+                scope_b = (
+                    Scope({license_b["condition"]: set()})
+                    if license_b["condition"]
+                    else license_b["condition"]
+                )
 
                 result = self.check_compatiblity(
                     license_a.unit_spdx,
@@ -202,9 +290,14 @@ class BaseCompatiblityParser(BaseParser):
                     scope_a,
                     scope_b,
                     ignore_unk,
-                    condition_type
+                    condition_type,
                 )
                 if result == CompatibleType.INCOMPATIBLE:
+                    # Check if this conflict is shadowed
+                    if self._is_conflict_shadowed(
+                        license_a.unit_spdx, license_b.unit_spdx
+                    ):
+                        continue  # Skip this conflict - it's shadowed
                     conflicts.add(frozenset((license_a.unit_spdx, license_b.unit_spdx)))
                     group_rm_flag = True
 
@@ -213,7 +306,9 @@ class BaseCompatiblityParser(BaseParser):
 
         return new_dual_lic, conflicts
 
-    def is_conflict_happened(self, dual_lic: Optional[DualLicense], conflicts: set[frozenset[str]]) -> bool:
+    def is_conflict_happened(
+        self, dual_lic: Optional[DualLicense], conflicts: set[frozenset[str]]
+    ) -> bool:
         """
         Check if the conflict happened in the dual license
 
@@ -231,31 +326,126 @@ class BaseCompatiblityParser(BaseParser):
             return False
 
         for group in dual_lic:
-            if not any(lic in [du.unit_spdx for du in group] for lic in itertools.chain(*conflicts)):
+            if not any(
+                lic in [du.unit_spdx for du in group]
+                for lic in itertools.chain(*conflicts)
+            ):
                 return False
 
         return True
 
-    def parse(self, project_path: Path, context: Optional[GraphManager] = None) -> GraphManager:
+    def generate_results(
+        self,
+        context: GraphManager,
+        global_conflicts_table: dict[str, set[frozenset[str]]],
+    ) -> dict[str, dict]:
+        """
+        Generate the results dictionary from the compatibility analysis.
+
+        This method extracts the conflict information from the graph and organizes it
+        into a dictionary mapping conflict IDs to their details.
+
+        Args:
+            - context (GraphManager): The graph context after compatibility checking
+            - global_conflicts_table (dict): Mapping of conflict IDs to conflict patterns
+
+        Returns:
+            dict: A dictionary mapping conflict IDs to conflict details, where each entry contains:
+                - "conflicts": The set of conflicting license pairs
+                - {license}: Set of nodes where this license appears in conflicts
+        """
+        ret_results = {}
+        for node, node_data in context.nodes(data=True):
+            conflict_group = node_data.get("conflict_group", None)
+            if not (
+                conflict_group
+                and (current_licenses := node_data.get("licenses", None))
+                and (outbound := node_data.get("outbound", None))
+            ):
+                continue
+
+            for conflict_id in conflict_group:
+                ret_results[conflict_id] = ret_results.get(
+                    conflict_id, {"conflicts": global_conflicts_table[conflict_id]}
+                )
+
+                # 收集通过sources边关联的许可证
+                sources_licenses = set()
+                for _, child_node, edge_data in context.graph.out_edges(
+                    node, data=True
+                ):
+                    if edge_data.get("label") == "sources":
+                        child_licenses = context.nodes()[child_node].get(
+                            "licenses", None
+                        )
+                        if child_licenses:
+                            for lic in itertools.chain(*child_licenses):
+                                sources_licenses.add(lic.unit_spdx)
+
+                for lic in itertools.chain(*global_conflicts_table[conflict_id]):
+                    if lic not in [
+                        lic.unit_spdx for lic in itertools.chain(*current_licenses)
+                    ]:
+                        continue
+
+                    # 检查许可证是否在outbound（deps传播）或sources中
+                    in_outbound = lic in [
+                        lic.unit_spdx for lic in itertools.chain(*outbound)
+                    ]
+                    in_sources = lic in sources_licenses
+
+                    if not in_outbound and not in_sources:
+                        continue
+
+                    ret_results[conflict_id][lic] = (
+                        ret_results[conflict_id].get(lic, set()).union({node})
+                    )
+
+        return ret_results
+
+    def __call__(
+        self,
+        context: GraphManager | str | dict | None,
+        *,
+        project_path: str | Path | None = None,
+    ) -> tuple[GraphManager, dict[str, dict]]:
+        """
+        Check compatibility using a function-style invocation.
+
+        Returns:
+            tuple: A tuple containing:
+                - GraphManager: The updated graph context
+                - dict: The results dictionary from generate_results()
+        """
+
+        gm = self._normalize_context(context, allow_none=False)
+        proj = Path(project_path) if project_path is not None else Path(".")
+        updated_context = self.parse(proj, gm)
+        results = self.generate_results(updated_context, self._global_conflicts_table)
+        return updated_context, results
+
+    def parse(
+        self, project_path: Path, context: Optional[GraphManager] = None
+    ) -> GraphManager:
         """
         Parse the compatibility of the licenses
 
         This method will parse the compatibility of the licenses in the graph. But only adopt the scenario that the
         licenses in file level, and these file will package to the single binary file or something like that.
 
+        Note: For CLI compatibility, this method only returns GraphManager. For Library usage with results,
+        use __call__ instead or call generate_results() separately.
+
         Args:
             - project_path (str): The path of the project, **but not used**.
             - context (GraphManager): The context of the graph
 
         Returns:
-            GraphManager: The context of the graph
+            GraphManager: The updated graph context
         """
         global_conflicts_table: dict[str, set[frozenset[str]]] = {}
         ignore_unk = getattr(self.args, "ignore_unk", False)
         blacklist = getattr(self.config, "blacklist", [])
-
-        # 节点类型到预设类型的映射缓存，避免重复转换
-        condition_cache: dict[str, Optional[str]] = {}
 
         if not context:
             raise ValueError("The context should not be None")
@@ -267,42 +457,50 @@ class BaseCompatiblityParser(BaseParser):
             for sub in nx.weakly_connected_components(context.graph):
                 # Conflict patterns within this weakly connected component
                 local_conflicts_table: dict[str, set[frozenset[str]]] = {}
-                for current_node, parents, _ in self.generate_processing_sequence(context.graph.subgraph(sub).copy()):
-                    
-                    def _mark_parent_edges_with_conflict(parent_node: str, child_node: str, conflict_id: str) -> None:
+                for current_node, parents, _ in self.generate_processing_sequence(
+                    context.graph.subgraph(sub).copy()
+                ):
+
+                    def _mark_parent_edges_with_conflict(
+                        parent_node: str, child_node: str, conflict_id: str
+                    ) -> None:
                         """Mark all edges from parent_node to child_node with the conflict id."""
-                        edges_dict = context.graph.get_edge_data(parent_node, child_node)
+                        edges_dict = context.graph.get_edge_data(
+                            parent_node, child_node
+                        )
                         if isinstance(edges_dict, dict):
                             for key, edata in edges_dict.items():
                                 cg = edata.get("conflict_group", set())
                                 if not isinstance(cg, set):
-                                    cg = set(cg) if isinstance(cg, (list, tuple)) else set()
+                                    cg = (
+                                        set(cg)
+                                        if isinstance(cg, (list, tuple))
+                                        else set()
+                                    )
                                 if conflict_id not in cg:
                                     cg.add(conflict_id)
-                                    context.graph[parent_node][child_node][key]["conflict_group"] = cg
+                                    context.graph[parent_node][child_node][key][
+                                        "conflict_group"
+                                    ] = cg
 
-                    dual_before_check = context.nodes()[current_node].get("before_check", None)
-                    node_type = context.nodes()[current_node].get("type", None)
-
-                    # 获取节点的预设类型
-                    if node_type:
-                        if node_type not in condition_cache:
-                            condition_cache[node_type] = self.parse_condition(node_type)
-                        condition_enum = condition_cache[node_type]
-                    else:
-                        condition_enum = None
+                    dual_before_check = context.nodes()[current_node].get(
+                        "before_check", None
+                    )
 
                     if dual_before_check is None:
                         progress.update(task, advance=1)
                         continue
 
-                    # 在兼容性检查时传入条件类型
                     dual_after_check, conflicts = self.filter_dual_license(
-                        dual_before_check, blacklist=blacklist, ignore_unk=ignore_unk,
-                        condition_type=condition_enum
+                        dual_before_check,
+                        blacklist=blacklist,
+                        ignore_unk=ignore_unk,
+                        condition_type=context.nodes()[current_node].get("type"),
                     )
 
-                    current_outbound = context.nodes()[current_node].get("outbound", None)
+                    current_outbound = context.nodes()[current_node].get(
+                        "outbound", None
+                    )
 
                     new_pattern_flag, parent_conflict_flag = True, False
                     new_pattern = conflicts.copy()
@@ -313,37 +511,57 @@ class BaseCompatiblityParser(BaseParser):
                         if not current_outbound:
                             break
 
-                        conflict_group = context.nodes()[parent].get("conflict_group", None)
+                        conflict_group = context.nodes()[parent].get(
+                            "conflict_group", None
+                        )
                         if conflict_group is None:
                             continue
 
                         parent_conflict_flag = True
                         for conflict_id in conflict_group:
-                            conflict_pattern = local_conflicts_table.get(conflict_id, None)
+                            conflict_pattern = local_conflicts_table.get(
+                                conflict_id, None
+                            )
                             if conflict_pattern is None:
-                                conflict_pattern = global_conflicts_table.get(conflict_id, set())
+                                conflict_pattern = global_conflicts_table.get(
+                                    conflict_id, set()
+                                )
 
                             # _ here to check if current node has contribution to the conflict then add conflict_id to it
-                            if self.is_conflict_happened(dual_after_check, conflict_pattern):
+                            if self.is_conflict_happened(
+                                dual_after_check, conflict_pattern
+                            ):
                                 context.nodes()[current_node]["conflict_group"] = (
-                                    context.nodes()[current_node].get("conflict_group", set()).union({conflict_id})
+                                    context.nodes()[current_node]
+                                    .get("conflict_group", set())
+                                    .union({conflict_id})
                                 )
                                 # Mark parent->current edges as conflict edges
-                                _mark_parent_edges_with_conflict(parent, current_node, conflict_id)
+                                _mark_parent_edges_with_conflict(
+                                    parent, current_node, conflict_id
+                                )
 
                             if dual_after_check:
                                 continue
 
                             # new_pattern = set(filter(lambda conflict: conflict not in conflict_pattern, conflicts))
                             new_pattern = set(
-                                [conflict for conflict in new_pattern if conflict not in conflict_pattern]
+                                [
+                                    conflict
+                                    for conflict in new_pattern
+                                    if conflict not in conflict_pattern
+                                ]
                             )
 
                             if len(new_pattern) != len(conflicts):
                                 context.nodes()[current_node]["conflict_group"] = (
-                                    context.nodes()[current_node].get("conflict_group", set()).union({conflict_id})
+                                    context.nodes()[current_node]
+                                    .get("conflict_group", set())
+                                    .union({conflict_id})
                                 )
-                                _mark_parent_edges_with_conflict(parent, current_node, conflict_id)
+                                _mark_parent_edges_with_conflict(
+                                    parent, current_node, conflict_id
+                                )
 
                             if not new_pattern:
                                 new_pattern_flag = False
@@ -377,75 +595,37 @@ class BaseCompatiblityParser(BaseParser):
 
                         local_conflicts_table[uuid] = new_pattern
                         context.nodes()[current_node]["conflict_group"] = (
-                            context.nodes()[current_node].get("conflict_group", set({})).union({uuid})
+                            context.nodes()[current_node]
+                            .get("conflict_group", set({}))
+                            .union({uuid})
                         )
                         for p in parents:
                             _mark_parent_edges_with_conflict(p, current_node, uuid)
 
                     progress.update(
-                        task, advance=1, description=f"[red]Processing compatibility {time.time() - start_time:.2f}s"
+                        task,
+                        advance=1,
+                        description=f"[red]Processing compatibility {time.time() - start_time:.2f}s",
                     )
 
                 # Merge this component's conflict patterns into global mapping
                 global_conflicts_table.update(local_conflicts_table)
 
+        # Store the conflicts table for later use by __call__
+        self._global_conflicts_table = global_conflicts_table
+
+        # Optionally save to file if output path is specified (CLI mode)
         if output := getattr(self.args, "output", None):
+            results = self.generate_results(context, global_conflicts_table)
             os.makedirs(output, exist_ok=True)
             context.save(output + "/compatible_checked.json")
-            ret_results = {}
-            for node, node_data in context.nodes(data=True):
-                conflict_group = node_data.get("conflict_group", None)
-                if not (
-                    conflict_group
-                    and (current_licenses := node_data.get("licenses", None))
-                    and (outbound := node_data.get("outbound", None))
-                ):
-                    continue
-
-                for conflict_id in conflict_group:
-                    ret_results[conflict_id] = ret_results.get(conflict_id, {"conflicts": global_conflicts_table[conflict_id]})
-
-                    # 收集通过sources边关联的许可证
-                    sources_licenses = set()
-                    for _, child_node, edge_data in context.graph.out_edges(node, data=True):
-                        if edge_data.get("label") == "sources":
-                            child_licenses = context.nodes()[child_node].get("licenses", None)
-                            if child_licenses:
-                                for lic in itertools.chain(*child_licenses):
-                                    sources_licenses.add(lic.unit_spdx)
-
-                    for lic in itertools.chain(*global_conflicts_table[conflict_id]):
-                        if lic not in [lic.unit_spdx for lic in itertools.chain(*current_licenses)]:
-                            continue
-
-                        # 检查许可证是否在outbound（deps传播）或sources中
-                        in_outbound = lic in [lic.unit_spdx for lic in itertools.chain(*outbound)]
-                        in_sources = lic in sources_licenses
-                        
-                        if not in_outbound and not in_sources:
-                            continue
-
-                        node_identifier = node
-
-                        if node_data.get("path"):
-                            node_identifier = node_data["path"]
-                        elif hasattr(self.args, "node_attr") and self.args.node_attr:
-                            if hasattr(self.args, self.args.node_attr):
-                                attr_value = getattr(self.args, self.args.node_attr)
-                                if attr_value:
-                                    node_identifier = attr_value
-                            elif self.args.node_attr in node_data:
-                                attr_value = node_data[self.args.node_attr]
-                                if attr_value:
-                                    node_identifier = attr_value
-                        elif "src_path" in node_data and node_data["src_path"]:
-                            node_identifier = node_data["src_path"]
-
-                        ret_results[conflict_id][lic] = (
-                            ret_results[conflict_id].get(lic, set()).union({node_identifier})
-                        )
-
             with open(output + "/results.json", "w", encoding="utf8") as f:
-                f.write(json.dumps(ret_results, default=lambda x: set2list(x) if isinstance(x, set) else x, indent=4))
+                f.write(
+                    json.dumps(
+                        results,
+                        default=lambda x: set2list(x) if isinstance(x, set) else x,
+                        indent=4,
+                    )
+                )
 
         return context

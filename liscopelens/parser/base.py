@@ -20,12 +20,15 @@
 The base classes of Parsers.
 """
 import argparse
+import json
+import os
+import shlex
 import warnings
 from pathlib import Path
-from typing import Any, Dict, Tuple, Optional, Type
+from typing import Any, Dict, Tuple, Optional, Type, cast
 
 from abc import ABC, abstractmethod
-from liscopelens.utils.graph import GraphManager, Vertex, Edge
+from liscopelens.utils.graph import GraphManager
 from liscopelens.utils.structure import Config
 
 
@@ -33,6 +36,10 @@ class BaseParser(ABC):
     """
     Properties:
         - arg_table: A dictionary that contains the arguments for the parser. The key is the argument name.
+          Supported meta-keys in each arg item:
+            - 'group': build a required mutually exclusive group with same name
+            - 'arg_group': add to a normal argument group with this name
+            - 'parser_only': if True, excluded from build_parser (default False)
         - args: The parsed arguments. When Entry is initialized, the args will be passed to the parser.
         - config: The configuration of the parser. The configuration will be passed to the parser.
 
@@ -49,9 +56,156 @@ class BaseParser(ABC):
 
     arg_table: Dict[str, Dict[str, Any]]
 
-    def __init__(self, args: argparse.Namespace, config: Config):
-        self.args = args
+    @classmethod
+    def build_parser(cls) -> argparse.ArgumentParser:
+        """
+        Build an ArgumentParser from the class arg_table.
+
+        Supports both normal argument groups and mutually exclusive groups.
+        If an entry in arg_table has 'group', all arguments with the same group
+        will be added into one mutually exclusive group.
+        """
+
+        parser = argparse.ArgumentParser(prog=cls.__name__)
+        normal_groups: dict[str, argparse._ArgumentGroup] = {}
+        exclusive_groups: dict[str, argparse._MutuallyExclusiveGroup] = {}
+
+        for opt, args_setting in cls.arg_table.items():
+            # Copy to avoid mutating the class-level definition
+            args_setting = dict(args_setting)
+
+            # Filter parser-only options
+            # If an arg item declares `parser_only=True`, it is intended to be
+            # consumed by higher-level orchestrators and should not be part of
+            # the parser constructed here.
+            if args_setting.pop("parser_only", False):
+                continue
+
+            # If group is defined, create/get a mutually exclusive group
+            if "group" in args_setting:
+                group_name = args_setting.pop("group")
+                if group_name not in exclusive_groups:
+                    # required=True 表示该组至少要有一个生效参数
+                    exclusive_groups[group_name] = parser.add_mutually_exclusive_group(
+                        required=True
+                    )
+                target = exclusive_groups[group_name]
+            else:
+                # fallback: use main parser or normal argument groups
+                group_name = args_setting.pop("arg_group", None)
+                if group_name:
+                    if group_name not in normal_groups:
+                        normal_groups[group_name] = parser.add_argument_group(
+                            group_name
+                        )
+                    target = normal_groups[group_name]
+                else:
+                    target = parser
+
+            # add_argument 支持多个 option string，例如 ("-f", "--foo")
+            if isinstance(opt, (tuple, list)):
+                opt_strings = list(opt)
+            else:
+                opt_strings = [opt]
+
+            target.add_argument(*opt_strings, **args_setting)
+
+        return parser
+
+    def __init__(self, args: argparse.Namespace | str | list | tuple, config: Config):
+        parser = self.build_parser()
+        if isinstance(args, str):
+            self.args, _ = parser.parse_known_args(shlex.split(args))
+            print(self.args)
+        elif isinstance(args, (list, tuple)):
+            self.args, _ = parser.parse_known_args(list(args))
+        elif isinstance(args, dict):
+            # dict → namespace, 但仍可以 parser.parse_known_args([]) 来触发默认值
+            ns, _ = parser.parse_known_args([])
+            for k, v in args.items():
+                setattr(ns, k, v)
+            self.args = ns
+        elif isinstance(args, argparse.Namespace):
+            self.args = args
+        elif args is None:
+            self.args, _ = parser.parse_known_args([])
+        else:
+            raise TypeError(f"Unsupported args type: {type(args)}")
+
         self.config = config
+
+    def _normalize_context(
+        self,
+        context: Optional[GraphManager | str | dict],
+        *,
+        allow_none: bool = False,
+    ) -> GraphManager:
+        """Normalize arbitrary inputs into a GraphManager instance."""
+
+        if context is None:
+            if allow_none:
+                return GraphManager()
+            raise ValueError(f"Context cannot be None in {self.__class__.__name__}.")
+
+        if hasattr(context, "nodes") and hasattr(context, "modify_node_attribute"):
+            return cast(GraphManager, context)
+
+        gm_cls = GraphManager
+
+        def _try_ctor(method_name: str, value: Any) -> GraphManager | None:
+            """Safely call a GraphManager constructor-like classmethod."""
+            ctor = getattr(gm_cls, method_name, None)
+            if not callable(ctor):
+                return None
+            try:
+                return ctor(value)
+            except Exception:
+                return None
+
+        if isinstance(context, str):
+            if os.path.exists(context):
+                # Try various known factory methods
+                for meth in (
+                    "load",
+                    "from_file",
+                    "from_json_file",
+                    "from_path",
+                    "deserialize",
+                ):
+                    if gm := _try_ctor(meth, context):
+                        return gm
+
+                # If no factory methods work, try loading directly with constructor
+                try:
+                    return GraphManager(context)
+                except Exception:
+                    pass
+
+                # If constructor fails, try reading the file manually
+                with open(context, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+
+                return self._normalize_context(data, allow_none=allow_none)
+
+            try:
+                data = json.loads(context)
+            except json.JSONDecodeError as exc:
+                raise FileNotFoundError(
+                    f"Context path not found and provided string is not valid JSON: {context!r}"
+                ) from exc
+
+            return self._normalize_context(data, allow_none=allow_none)
+
+        if isinstance(context, dict):
+            for meth in ("from_json", "from_dict", "deserialize"):
+                if gm := _try_ctor(meth, context):
+                    return gm
+
+            raise ValueError(
+                "Unable to construct GraphManager from dict using known constructors."
+            )
+
+        raise TypeError(f"Unsupported context type: {type(context)}")
 
     def path2gnlike(self, target_path: Path, root_path: Path) -> str:
         """
@@ -82,9 +236,11 @@ class BaseParser(ABC):
 
         relative_path = Path(gnlike_path[2:])
         return root_path / relative_path
-        
+
     @abstractmethod
-    def parse(self, project_path: Path, context: Optional[GraphManager] = None) -> GraphManager:
+    def parse(
+        self, project_path: Path, context: Optional[GraphManager] = None
+    ) -> GraphManager:
         """
         Parse the arguments and update the context
 

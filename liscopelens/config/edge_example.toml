@@ -3,6 +3,13 @@ blacklist = ["GPL-3.0-only"]
 license_isolations = ["EXECUTABLE"]
 permissive_spreads = ["COMPILE", "STATIC_LINKING"]
 
+# 边传播策略是顶层配置，需写在第一个 TOML 表之前。
+edge_isolations = ["RUNTIME_DEPENDENCY"]
+edge_permissive_spreads = ["INCLUDE", "LINKING"]
+
+# 未映射的边可设为 "allow"（允许）、"block"（阻止）或 "inherit"（沿用默认行为）
+default_edge_behavior = "inherit"
+
 # 节点类型的字面量映射
 [literal_mapping]
 code = "COMPILE"
@@ -11,7 +18,6 @@ static_library = "STATIC_LINKING"
 executable = "EXECUTABLE"
 generated_file = "GENERATED"
 
-# 新增的边类型配置
 # 边类型的字面量映射
 [edge_literal_mapping]
 depends_on = "DEPENDENCY"
@@ -20,15 +26,3 @@ links_to = "LINKING"
 uses = "USAGE"
 compiles_with = "COMPILE_DEPENDENCY"
 runtime_depends = "RUNTIME_DEPENDENCY"
-
-# 阻止许可证传播的边类型
-edge_isolations = ["RUNTIME_DEPENDENCY"]
-
-# 允许宽松许可证传播的边类型
-edge_permissive_spreads = ["INCLUDE", "LINKING"]
-
-# 默认边行为: "allow", "block", "inherit"
-# - "allow": 未匹配的边类型默认允许传播
-# - "block": 未匹配的边类型默认阻止传播
-# - "inherit": 未匹配的边类型继承原有行为（默认）
-default_edge_behavior = "inherit"

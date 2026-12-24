@@ -30,3 +30,7 @@ output
 .hvigor
 .vscode
 .DS_Store
+
+
+test_*
+!tests/test_*.py
